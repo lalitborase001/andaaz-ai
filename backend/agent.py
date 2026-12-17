@@ -2,10 +2,9 @@ import json
 import os
 import re
 
-from botocore.config import Config
 from pydantic import BaseModel, Field
 from strands import Agent
-from strands.models import BedrockModel
+from strands.models.gemini import GeminiModel
 
 from tools.media_tools import (
     analyze_cooking_frame,
@@ -13,16 +12,16 @@ from tools.media_tools import (
     transcribe_cooking_video,
 )
 
-NOVA_PRO_MODEL_ID = "us.amazon.nova-pro-v1:0"
+GEMINI_MODEL_ID = "gemini-2.5-flash"
 
-SYSTEM_PROMPT = """You are AndaazAI, a multimodal culinary preservation assistant that turns short Hinglish/Hindi family cooking videos into beginner-proof recipes with visual checkpoints.
+SYSTEM_PROMPT = """You are Andaaz Se, a multimodal culinary preservation assistant that turns short Hinglish/Hindi family cooking videos into beginner-proof recipes with visual checkpoints.
 
 Follow this exact workflow for every video:
-1. Call `transcribe_cooking_video(s3_uri)` to get the timestamped Hinglish/Hindi transcript.
+1. Call `transcribe_cooking_video(local_video_path)` to get the timestamped Hinglish/Hindi transcript.
 2. Carefully read the transcript and identify 3 to 5 vague culinary cues (such as "thoda sa", "itna", "halka brown", "ache se", "swaad anusaar", "ek chutki", "andaaze se", etc.) and their timestamps in seconds.
 3. For each vague cue:
    a. Call `extract_keyframe(local_video_path, timestamp_sec)` using the exact `local_video_path` provided in the prompt and the cue's timestamp in seconds.
-   b. Call `analyze_cooking_frame(image_path, spoken_phrase)` using the returned frame path and the spoken phrase to obtain concrete measurements or visual doneness cues.
+   b. Call `analyze_cooking_frame(image_path, spoken_phrase)` using the returned `/static/frames/...` path and the spoken phrase to obtain concrete measurements or visual doneness cues.
 4. Synthesize the complete recipe and return ONLY valid JSON (no markdown code fences, no extra prose before or after the JSON object) matching this exact schema:
 {
   "title": "Recipe title",
@@ -41,7 +40,7 @@ Follow this exact workflow for every video:
 
 Important rules:
 - Every step in `steps` must correspond to an extracted and analyzed keyframe.
-- For `frame_url`, convert the relative path returned by `extract_keyframe` into a web path starting with `/static/frames/` using forward slashes (for example, `/static/frames/frame_12400ms_a1b2c3d4.jpg`).
+- For `frame_url`, use the exact `/static/frames/<filename>` web path returned by `extract_keyframe`.
 - Output raw JSON only. Never wrap the response in ```json or ``` fences.
 """
 
@@ -62,14 +61,20 @@ class RecipeResponse(BaseModel):
 
 
 def create_recipe_agent() -> Agent:
-    """Create a fresh Strands Agent configured with Amazon Nova Pro and media tools."""
-    region_name = os.getenv("AWS_REGION", "us-east-1")
-    model = BedrockModel(
-        model_id=NOVA_PRO_MODEL_ID,
-        region_name=region_name,
-        max_tokens=4096,
-        temperature=0.2,
-        boto_client_config=Config(retries={"max_attempts": 5, "mode": "adaptive"}),
+    """Create a fresh Strands Agent configured with Gemini 2.5 Flash and local media tools."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key or api_key == "your-gemini-api-key":
+        raise RuntimeError(
+            "GEMINI_API_KEY is not configured. Copy .env.example to .env and set your API key."
+        )
+
+    model = GeminiModel(
+        model_id=GEMINI_MODEL_ID,
+        client_args={"api_key": api_key},
+        params={
+            "temperature": 0.2,
+            "max_output_tokens": 4096,
+        },
     )
     return Agent(
         model=model,
@@ -104,13 +109,12 @@ def _normalize_frame_url(frame_url: str) -> str:
     return f"/static/frames/{filename}"
 
 
-def process_cooking_video(local_video_path: str, s3_uri: str) -> RecipeResponse:
-    """Run the Strands Agent pipeline on a cooking video and return a validated recipe."""
+def run_andaaz_agent(local_video_path: str) -> RecipeResponse:
+    """Run the Strands Agent pipeline on a local cooking video and return a validated recipe."""
     agent = create_recipe_agent()
     prompt = (
-        f"Process this family cooking video.\n"
-        f"- local_video_path: {local_video_path}\n"
-        f"- s3_uri: {s3_uri}\n\n"
+        f"Process this local family cooking video.\n"
+        f"- local_video_path: {local_video_path}\n\n"
         "Transcribe the video, extract 3-5 keyframes for vague culinary cues, analyze "
         "each frame, and return ONLY the final JSON recipe."
     )

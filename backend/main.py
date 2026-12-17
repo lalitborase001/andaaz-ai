@@ -3,16 +3,13 @@ import os
 import shutil
 import uuid
 
-import boto3
-from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from agent import RecipeResponse, process_cooking_video
+from agent import RecipeResponse, run_andaaz_agent
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BACKEND_DIR, "static")
@@ -25,9 +22,9 @@ os.makedirs(FRAMES_DIR, exist_ok=True)
 os.makedirs(UPLOADS_DIR, exist_ok=True)
 
 app = FastAPI(
-    title="AndaazAI API",
-    description="Multimodal culinary preservation pipeline for Hinglish/Hindi cooking videos.",
-    version="0.1.0",
+    title="Andaaz Se API",
+    description="Local multimodal culinary preservation pipeline for Hinglish/Hindi cooking videos.",
+    version="0.2.0",
 )
 
 app.add_middleware(
@@ -39,20 +36,6 @@ app.add_middleware(
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-_s3_client = None
-
-
-def _get_s3_client():
-    global _s3_client
-    if _s3_client is None:
-        region = os.getenv("AWS_REGION", "us-east-1")
-        _s3_client = boto3.client(
-            "s3",
-            region_name=region,
-            config=Config(retries={"max_attempts": 5, "mode": "adaptive"}),
-        )
-    return _s3_client
-
 
 @app.get("/health")
 def health_check() -> dict[str, str]:
@@ -62,12 +45,12 @@ def health_check() -> dict[str, str]:
 
 @app.post("/api/process-video", response_model=RecipeResponse)
 def process_video(file: UploadFile = File(...)) -> RecipeResponse:
-    """Upload a cooking video, store in S3, and extract a beginner-proof recipe."""
-    bucket_name = os.getenv("S3_BUCKET_NAME", "").strip()
-    if not bucket_name or bucket_name == "your-bucket-name":
+    """Upload a cooking video locally and extract a beginner-proof recipe via Gemini."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key or api_key == "your-gemini-api-key":
         raise HTTPException(
             status_code=500,
-            detail="S3_BUCKET_NAME is not configured. Copy .env.example to .env and set your bucket name.",
+            detail="GEMINI_API_KEY is not configured. Copy .env.example to .env and set your API key.",
         )
 
     if not file.filename:
@@ -84,24 +67,8 @@ def process_video(file: UploadFile = File(...)) -> RecipeResponse:
     finally:
         file.file.close()
 
-    s3_key = f"uploads/{unique_filename}"
-    s3_uri = f"s3://{bucket_name}/{s3_key}"
-    s3_client = _get_s3_client()
-
-    extra_args = {}
-    if file.content_type:
-        extra_args["ContentType"] = file.content_type
-
     try:
-        if extra_args:
-            s3_client.upload_file(local_video_path, bucket_name, s3_key, ExtraArgs=extra_args)
-        else:
-            s3_client.upload_file(local_video_path, bucket_name, s3_key)
-    except (ClientError, BotoCoreError) as exc:
-        raise HTTPException(status_code=502, detail=f"S3 upload failed: {exc}") from exc
-
-    try:
-        return process_cooking_video(local_video_path=local_video_path, s3_uri=s3_uri)
+        return run_andaaz_agent(local_video_path)
     except (json.JSONDecodeError, ValidationError) as exc:
         raise HTTPException(
             status_code=502,

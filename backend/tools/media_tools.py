@@ -1,143 +1,122 @@
-import json
 import os
 import subprocess
-import time
-import urllib.parse
-import urllib.request
+import tempfile
 import uuid
 
-import boto3
-from botocore.config import Config
+from google import genai
+from google.genai import types
 from strands import tool
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRAMES_DIR = os.path.join(BACKEND_DIR, "static", "frames")
-NOVA_PRO_MODEL_ID = "us.amazon.nova-pro-v1:0"
-SUPPORTED_TRANSCRIBE_FORMATS = {"mp3", "mp4", "wav", "flac", "ogg", "amr", "webm", "m4a"}
-
-_CLIENTS: dict[tuple[str, str], object] = {}
+GEMINI_MODEL_ID = "gemini-2.5-flash"
+INLINE_AUDIO_MAX_BYTES = 18 * 1024 * 1024
 
 
-def _get_aws_region() -> str:
-    return os.getenv("AWS_REGION", "us-east-1")
-
-
-def _get_client(service_name: str):
-    """Return a cached boto3 client configured with adaptive retries."""
-    region = _get_aws_region()
-    key = (service_name, region)
-    if key not in _CLIENTS:
-        config = Config(retries={"max_attempts": 5, "mode": "adaptive"})
-        _CLIENTS[key] = boto3.client(service_name, region_name=region, config=config)
-    return _CLIENTS[key]
+def _get_genai_client() -> genai.Client:
+    """Create a Google GenAI client using GEMINI_API_KEY from environment."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key or api_key == "your-gemini-api-key":
+        raise RuntimeError(
+            "GEMINI_API_KEY is not configured. Copy .env.example to .env and set your API key."
+        )
+    return genai.Client(api_key=api_key)
 
 
 def _resolve_local_path(path: str) -> str:
-    """Resolve an existing file path from CWD or backend root."""
-    if os.path.exists(path):
-        return path
-    candidate = os.path.join(BACKEND_DIR, path)
+    """Resolve a local file path from CWD, backend root, or /static/... URL path."""
+    cleaned = path.strip()
+    if os.path.exists(cleaned):
+        return cleaned
+
+    rel_path = cleaned.lstrip("/\\").replace("/", os.sep).replace("\\", os.sep)
+    candidate = os.path.join(BACKEND_DIR, rel_path)
     if os.path.exists(candidate):
         return candidate
+
     raise FileNotFoundError(f"File not found: {path}")
 
 
-def _chunk_transcript_items(items: list[dict], chunk_seconds: float = 5.0) -> str:
-    """Group Transcribe word items into timestamped ~5-second chunks."""
-    chunks: list[str] = []
-    current_start: float | None = None
-    current_tokens: list[str] = []
-
-    for item in items:
-        item_type = item.get("type")
-        alternatives = item.get("alternatives") or []
-        if not alternatives:
-            continue
-        content = alternatives[0].get("content", "").strip()
-        if not content:
-            continue
-
-        if item_type == "pronunciation":
-            start_time = float(item["start_time"])
-            if current_start is None:
-                current_start = start_time
-            elif (start_time - current_start) >= chunk_seconds and current_tokens:
-                chunks.append(f"[{current_start:.1f}s] {' '.join(current_tokens)}")
-                current_start = start_time
-                current_tokens = []
-            current_tokens.append(content)
-        elif item_type == "punctuation" and current_tokens:
-            current_tokens[-1] = f"{current_tokens[-1]}{content}"
-
-    if current_start is not None and current_tokens:
-        chunks.append(f"[{current_start:.1f}s] {' '.join(current_tokens)}")
-
-    return "\n".join(chunks)
-
-
 @tool
-def transcribe_cooking_video(s3_uri: str) -> str:
-    """Transcribe a Hinglish/Hindi cooking video stored in S3 using Amazon Transcribe.
+def transcribe_cooking_video(local_video_path: str) -> str:
+    """Extract audio with FFmpeg and transcribe Hinglish/Hindi speech using Gemini.
 
     Args:
-        s3_uri: The S3 URI of the uploaded video (e.g., "s3://bucket-name/uploads/video.mp4").
+        local_video_path: Path to the local cooking video file.
 
     Returns:
-        A timestamped transcript grouped into ~5-second chunks, such as
-        "[12.4s] thoda sa ghee daal do".
+        A timestamped Hinglish/Hindi transcript grouped into ~5-second chunks,
+        such as "[12.4s] thoda sa ghee daal do".
     """
-    transcribe = _get_client("transcribe")
-    job_name = f"andaaz-{uuid.uuid4().hex[:12]}"
+    video_path = _resolve_local_path(local_video_path)
+    client = _get_genai_client()
 
-    parsed_uri = urllib.parse.urlparse(s3_uri)
-    ext = os.path.splitext(parsed_uri.path)[1].lstrip(".").lower()
+    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp_file:
+        temp_mp3_path = tmp_file.name
 
-    job_kwargs: dict = {
-        "TranscriptionJobName": job_name,
-        "Media": {"MediaFileUri": s3_uri},
-        "IdentifyMultipleLanguages": True,
-        "LanguageOptions": ["en-IN", "hi-IN"],
-    }
-    if ext in SUPPORTED_TRANSCRIBE_FORMATS:
-        job_kwargs["MediaFormat"] = ext
+    uploaded_file = None
+    try:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            video_path,
+            "-vn",
+            "-acodec",
+            "libmp3lame",
+            "-q:a",
+            "4",
+            temp_mp3_path,
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if result.returncode != 0 or not os.path.exists(temp_mp3_path):
+            raise RuntimeError(
+                f"ffmpeg failed to extract audio from '{video_path}': {result.stderr.strip()}"
+            )
 
-    transcribe.start_transcription_job(**job_kwargs)
-
-    max_wait_seconds = 600
-    poll_interval_seconds = 5
-    elapsed = 0
-
-    while elapsed < max_wait_seconds:
-        status_resp = transcribe.get_transcription_job(TranscriptionJobName=job_name)
-        job = status_resp["TranscriptionJob"]
-        status = job["TranscriptionJobStatus"]
-
-        if status == "COMPLETED":
-            transcript_uri = job["Transcript"]["TranscriptFileUri"]
-            with urllib.request.urlopen(transcript_uri, timeout=30) as resp:
-                transcript_data = json.loads(resp.read().decode("utf-8"))
-
-            results = transcript_data.get("results", {})
-            items = results.get("items", [])
-            chunked = _chunk_transcript_items(items, chunk_seconds=5.0)
-            if chunked:
-                return chunked
-
-            transcripts = results.get("transcripts") or []
-            if transcripts and transcripts[0].get("transcript"):
-                return f"[0.0s] {transcripts[0]['transcript']}"
+        file_size = os.path.getsize(temp_mp3_path)
+        if file_size == 0:
             return "[0.0s] (No spoken audio detected)"
 
-        if status == "FAILED":
-            reason = job.get("FailureReason", "Unknown transcription error")
-            raise RuntimeError(f"Amazon Transcribe job '{job_name}' failed: {reason}")
+        if file_size <= INLINE_AUDIO_MAX_BYTES:
+            with open(temp_mp3_path, "rb") as audio_file:
+                audio_bytes = audio_file.read()
+            audio_part = types.Part.from_bytes(data=audio_bytes, mime_type="audio/mp3")
+        else:
+            uploaded_file = client.files.upload(file=temp_mp3_path)
+            audio_part = uploaded_file
 
-        time.sleep(poll_interval_seconds)
-        elapsed += poll_interval_seconds
+        prompt = (
+            "Listen carefully to this Hindi/Hinglish cooking audio. "
+            "Transcribe the spoken audio verbatim in Romanized Hinglish/Hindi "
+            "(preserve exact culinary phrases like 'thoda sa', 'itna', 'halka brown', "
+            "'ache se', 'swaad anusaar', 'ek chutki', etc.). "
+            "Group the transcript into roughly 5-second chunks, each on a new line "
+            "prefixed with its start timestamp in seconds like:\n"
+            "[0.0s] ...\n"
+            "[5.2s] ...\n"
+            "[12.4s] thoda sa ghee daal do\n"
+            "Return only the timestamped transcript lines with no extra commentary."
+        )
 
-    raise TimeoutError(
-        f"Amazon Transcribe job '{job_name}' timed out after {max_wait_seconds} seconds."
-    )
+        response = client.models.generate_content(
+            model=GEMINI_MODEL_ID,
+            contents=[audio_part, prompt],
+            config=types.GenerateContentConfig(temperature=0.1),
+        )
+        transcript_text = (response.text or "").strip()
+        return transcript_text if transcript_text else "[0.0s] (No spoken audio detected)"
+    finally:
+        if uploaded_file is not None and getattr(uploaded_file, "name", None):
+            try:
+                client.files.delete(name=uploaded_file.name)
+            except Exception:
+                pass
+        if os.path.exists(temp_mp3_path):
+            try:
+                os.remove(temp_mp3_path)
+            except OSError:
+                pass
 
 
 @tool
@@ -149,7 +128,7 @@ def extract_keyframe(local_video_path: str, timestamp_sec: float) -> str:
         timestamp_sec: Timestamp in seconds where the frame should be extracted.
 
     Returns:
-        Relative path to the saved JPEG frame inside static/frames/.
+        Web URL path to the saved JPEG frame (e.g., "/static/frames/frame_...jpg").
     """
     video_path = _resolve_local_path(local_video_path)
     os.makedirs(FRAMES_DIR, exist_ok=True)
@@ -178,18 +157,18 @@ def extract_keyframe(local_video_path: str, timestamp_sec: float) -> str:
             f"ffmpeg failed to extract keyframe at {safe_ts}s: {result.stderr.strip()}"
         )
 
-    return os.path.join("static", "frames", filename)
+    return f"/static/frames/{filename}"
 
 
 @tool
 def analyze_cooking_frame(image_path: str, spoken_phrase: str) -> str:
-    """Analyze a cooking video keyframe with Amazon Bedrock Nova Pro Vision.
+    """Analyze a cooking video keyframe with Gemini 2.5 Flash Vision.
 
     Translates vague Hinglish/Hindi gestures or textures into concrete measurements
     or beginner-friendly visual doneness cues in 1-2 sentences.
 
     Args:
-        image_path: Path to the extracted JPEG frame.
+        image_path: Path or /static/frames/... URL to the extracted JPEG frame.
         spoken_phrase: The vague spoken phrase from the transcript at this timestamp.
 
     Returns:
@@ -199,38 +178,25 @@ def analyze_cooking_frame(image_path: str, spoken_phrase: str) -> str:
     with open(resolved_image_path, "rb") as image_file:
         image_bytes = image_file.read()
 
-    bedrock_runtime = _get_client("bedrock-runtime")
-    response = bedrock_runtime.converse(
-        modelId=NOVA_PRO_MODEL_ID,
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "image": {
-                            "format": "jpeg",
-                            "source": {"bytes": image_bytes},
-                        }
-                    },
-                    {
-                        "text": (
-                            f'The cook says: "{spoken_phrase}". '
-                            "Inspect this cooking frame and translate the vague gesture, quantity, "
-                            "or texture into a concrete kitchen measurement (e.g., teaspoons, "
-                            "tablespoons, cups) or a clear visual doneness cue (e.g., color, "
-                            "bubbling, oil separation, consistency). Respond in 1-2 concise, "
-                            "beginner-friendly sentences."
-                        )
-                    },
-                ],
-            }
-        ],
-        inferenceConfig={
-            "maxTokens": 300,
-            "temperature": 0.2,
-        },
+    client = _get_genai_client()
+    prompt = (
+        f'The cook says: "{spoken_phrase}". '
+        "Inspect this cooking frame and translate the vague gesture, quantity, "
+        "or texture into a concrete kitchen measurement (e.g., teaspoons, "
+        "tablespoons, cups) or a clear visual doneness cue (e.g., color, "
+        "bubbling, oil separation, consistency). Respond in 1-2 concise, "
+        "beginner-friendly sentences."
     )
 
-    content_blocks = response.get("output", {}).get("message", {}).get("content", [])
-    text_parts = [block["text"] for block in content_blocks if "text" in block]
-    return " ".join(text_parts).strip()
+    response = client.models.generate_content(
+        model=GEMINI_MODEL_ID,
+        contents=[
+            types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(
+            temperature=0.2,
+            max_output_tokens=300,
+        ),
+    )
+    return (response.text or "").strip()
