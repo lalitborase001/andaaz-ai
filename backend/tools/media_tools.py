@@ -9,7 +9,7 @@ from strands import tool
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRAMES_DIR = os.path.join(BACKEND_DIR, "static", "frames")
-GEMINI_MODEL_ID = "gemini-2.5-flash"
+GEMINI_MODEL_ID = "gemini-3.5-flash-lite"
 INLINE_AUDIO_MAX_BYTES = 18 * 1024 * 1024
 
 

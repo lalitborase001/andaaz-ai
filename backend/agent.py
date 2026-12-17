@@ -12,7 +12,7 @@ from tools.media_tools import (
     transcribe_cooking_video,
 )
 
-GEMINI_MODEL_ID = "gemini-2.5-flash"
+GEMINI_MODEL_ID = "gemini-3.5-flash-lite"
 
 SYSTEM_PROMPT = """You are Andaaz Se, a multimodal culinary preservation assistant that turns short Hinglish/Hindi family cooking videos into beginner-proof recipes with visual checkpoints.
 

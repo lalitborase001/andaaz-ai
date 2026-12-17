@@ -22,7 +22,7 @@ def main() -> int:
     print("GEMINI_API_KEY found. Testing Strands Agent with GeminiModel...")
     try:
         model = GeminiModel(
-            model_id="gemini-2.5-flash",
+            model_id="gemini-3.5-flash-lite",
             client_args={"api_key": os.getenv("GEMINI_API_KEY")},
         )
         agent = Agent(model=model)
