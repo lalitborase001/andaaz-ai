@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Environment variables
+.env
+
+# Generated media (keep .gitkeep)
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/static/frames/*
+!backend/static/frames/.gitkeep
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
