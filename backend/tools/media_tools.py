@@ -3,6 +3,7 @@ import subprocess
 import tempfile
 import uuid
 
+from faster_whisper import WhisperModel
 from google import genai
 from google.genai import types
 from strands import tool
@@ -10,7 +11,44 @@ from strands import tool
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRAMES_DIR = os.path.join(BACKEND_DIR, "static", "frames")
 GEMINI_MODEL_ID = "gemini-3.5-flash-lite"
-INLINE_AUDIO_MAX_BYTES = 18 * 1024 * 1024
+
+_whisper_model: WhisperModel | None = None
+
+
+def _get_whisper_model() -> WhisperModel:
+    """Lazy-load and cache the local faster-whisper model."""
+    global _whisper_model
+    if _whisper_model is None:
+        _whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
+    return _whisper_model
+
+
+def _format_mm_ss(seconds: float) -> str:
+    """Format seconds into MM:SS."""
+    total_sec = max(0, int(seconds))
+    mins, secs = divmod(total_sec, 60)
+    return f"{mins:02d}:{secs:02d}"
+
+
+def _get_video_duration(video_path: str) -> float | None:
+    """Return total video duration in seconds using ffprobe, or None if unavailable."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        video_path,
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if result.returncode == 0 and result.stdout.strip():
+            return float(result.stdout.strip())
+    except Exception:
+        pass
+    return None
 
 
 def _get_genai_client() -> genai.Client:
@@ -39,22 +77,21 @@ def _resolve_local_path(path: str) -> str:
 
 @tool
 def transcribe_cooking_video(local_video_path: str) -> str:
-    """Extract audio with FFmpeg and transcribe Hinglish/Hindi speech using Gemini.
+    """Extract audio with FFmpeg and transcribe speech locally using faster-whisper.
 
     Args:
         local_video_path: Path to the local cooking video file.
 
     Returns:
-        A timestamped Hinglish/Hindi transcript grouped into ~5-second chunks,
-        such as "[12.4s] thoda sa ghee daal do".
+        Total video duration followed by timestamped transcript lines formatted as
+        "[MM:SS / {segment.start:.1f}s] {segment.text}".
     """
     video_path = _resolve_local_path(local_video_path)
-    client = _get_genai_client()
+    duration_sec = _get_video_duration(video_path)
 
     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp_file:
         temp_mp3_path = tmp_file.name
 
-    uploaded_file = None
     try:
         cmd = [
             "ffmpeg",
@@ -74,44 +111,39 @@ def transcribe_cooking_video(local_video_path: str) -> str:
                 f"ffmpeg failed to extract audio from '{video_path}': {result.stderr.strip()}"
             )
 
-        file_size = os.path.getsize(temp_mp3_path)
-        if file_size == 0:
-            return "[0.0s] (No spoken audio detected)"
+        if os.path.getsize(temp_mp3_path) == 0:
+            dur_val = duration_sec or 0.0
+            header = f"Total Video Duration: {_format_mm_ss(dur_val)} ({dur_val:.1f}s)"
+            print(header)
+            return f"{header}\n[00:00 / 0.0s] (No spoken audio detected)"
 
-        if file_size <= INLINE_AUDIO_MAX_BYTES:
-            with open(temp_mp3_path, "rb") as audio_file:
-                audio_bytes = audio_file.read()
-            audio_part = types.Part.from_bytes(data=audio_bytes, mime_type="audio/mp3")
-        else:
-            uploaded_file = client.files.upload(file=temp_mp3_path)
-            audio_part = uploaded_file
+        model = _get_whisper_model()
+        segments_iter, info = model.transcribe(temp_mp3_path, beam_size=5)
+        segments = list(segments_iter)
 
-        prompt = (
-            "Listen carefully to this Hindi/Hinglish cooking audio. "
-            "Transcribe the spoken audio verbatim in Romanized Hinglish/Hindi "
-            "(preserve exact culinary phrases like 'thoda sa', 'itna', 'halka brown', "
-            "'ache se', 'swaad anusaar', 'ek chutki', etc.). "
-            "Group the transcript into roughly 5-second chunks, each on a new line "
-            "prefixed with its start timestamp in seconds like:\n"
-            "[0.0s] ...\n"
-            "[5.2s] ...\n"
-            "[12.4s] thoda sa ghee daal do\n"
-            "Return only the timestamped transcript lines with no extra commentary."
-        )
+        if duration_sec is None:
+            if segments:
+                duration_sec = float(segments[-1].end)
+            elif getattr(info, "duration", None):
+                duration_sec = float(info.duration)
+            else:
+                duration_sec = 0.0
 
-        response = client.models.generate_content(
-            model=GEMINI_MODEL_ID,
-            contents=[audio_part, prompt],
-            config=types.GenerateContentConfig(temperature=0.1),
-        )
-        transcript_text = (response.text or "").strip()
-        return transcript_text if transcript_text else "[0.0s] (No spoken audio detected)"
+        header = f"Total Video Duration: {_format_mm_ss(duration_sec)} ({duration_sec:.1f}s)"
+        print(header)
+
+        lines = [header]
+        for segment in segments:
+            text = segment.text.strip()
+            if text:
+                mm_ss = _format_mm_ss(segment.start)
+                lines.append(f"[{mm_ss} / {segment.start:.1f}s] {text}")
+
+        if len(lines) == 1:
+            lines.append("[00:00 / 0.0s] (No spoken audio detected)")
+
+        return "\n".join(lines)
     finally:
-        if uploaded_file is not None and getattr(uploaded_file, "name", None):
-            try:
-                client.files.delete(name=uploaded_file.name)
-            except Exception:
-                pass
         if os.path.exists(temp_mp3_path):
             try:
                 os.remove(temp_mp3_path)

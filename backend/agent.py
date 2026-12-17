@@ -39,6 +39,8 @@ Follow this exact workflow for every video:
 }
 
 Important rules:
+- Skip the first 10 seconds if it is just an intro preview of the finished dish.
+- Only pass exact numeric timestamps (in seconds) that appear in the transcript to `extract_keyframe` (for example, pass `42.5` from `[00:42 / 42.5s]`).
 - Every step in `steps` must correspond to an extracted and analyzed keyframe.
 - For `frame_url`, use the exact `/static/frames/<filename>` web path returned by `extract_keyframe`.
 - Output raw JSON only. Never wrap the response in ```json or ``` fences.
