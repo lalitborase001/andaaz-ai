@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import subprocess
 import tempfile
 import uuid
@@ -223,3 +225,124 @@ def analyze_cooking_frame(image_path: str, spoken_phrase: str) -> str:
         ),
     )
     return (response.text or "").strip()
+
+
+def _extract_json_object(raw_text: str) -> dict:
+    """Parse a JSON object from model output, stripping accidental markdown fences."""
+    text = raw_text.strip()
+    fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.DOTALL)
+    if fence_match:
+        text = fence_match.group(1).strip()
+    else:
+        first_brace = text.find("{")
+        last_brace = text.rfind("}")
+        if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
+            text = text[first_brace : last_brace + 1]
+    return json.loads(text)
+
+
+def _resolve_reference_frame_path(reference_frame_url: str) -> str | None:
+    """Safely resolve a reference frame URL under static/frames/, or return None."""
+    if not reference_frame_url:
+        return None
+    cleaned = reference_frame_url.strip()
+    if cleaned.startswith("data:") or cleaned.startswith("http://") or cleaned.startswith("https://"):
+        return None
+
+    rel_path = cleaned.lstrip("/\\").replace("/", os.sep).replace("\\", os.sep)
+    candidate = os.path.abspath(os.path.join(BACKEND_DIR, rel_path))
+    frames_root = os.path.abspath(FRAMES_DIR)
+    if candidate.startswith(frames_root + os.sep) and os.path.isfile(candidate):
+        return candidate
+    return None
+
+
+def compare_pan_photos(
+    reference_path: str,
+    user_image_bytes: bytes,
+    step_instruction: str,
+    visual_checkpoint: str,
+    user_mime_type: str = "image/jpeg",
+) -> dict:
+    """Compare a beginner's pan photo against the reference keyframe using Gemini Vision."""
+    client = _get_genai_client()
+    resolved_ref = _resolve_reference_frame_path(reference_path)
+
+    contents: list = []
+    if resolved_ref is not None:
+        with open(resolved_ref, "rb") as ref_file:
+            ref_bytes = ref_file.read()
+        contents.append(types.Part.from_bytes(data=ref_bytes, mime_type="image/jpeg"))
+        contents.append(
+            types.Part.from_bytes(data=user_image_bytes, mime_type=user_mime_type)
+        )
+        prompt = (
+            "You are a warm, practical Indian home-cooking mentor helping a beginner.\n"
+            "Image 1 is the target Reference Checkpoint frame from the family recipe video.\n"
+            "Image 2 is the beginner's current pan photo.\n\n"
+            f"Step instruction: {step_instruction}\n"
+            f"Target visual checkpoint: {visual_checkpoint}\n\n"
+            "Compare Image 2 directly against Image 1 and the target visual checkpoint "
+            "(focusing on color, browning, moisture/reduction, bubbling, or oil/ghee separation). "
+            "Return ONLY valid JSON with no markdown fences matching this schema:\n"
+            "{\n"
+            '  "status": "ready" | "almost" | "needs_work",\n'
+            '  "match_score": <integer 0-100>,\n'
+            '  "verdict": "<short 4-6 word headline>",\n'
+            '  "feedback": "<1-2 concrete sentences comparing color, texture, or oil separation against the reference frame>",\n'
+            '  "next_action": "<one clear immediate cooking action>"\n'
+            "}"
+        )
+    else:
+        contents.append(
+            types.Part.from_bytes(data=user_image_bytes, mime_type=user_mime_type)
+        )
+        prompt = (
+            "You are a warm, practical Indian home-cooking mentor helping a beginner.\n"
+            "The reference keyframe is unavailable, so evaluate the beginner's current pan photo "
+            "directly against the step instruction and target visual checkpoint.\n\n"
+            f"Step instruction: {step_instruction}\n"
+            f"Target visual checkpoint: {visual_checkpoint}\n\n"
+            "Evaluate color, browning, moisture/reduction, bubbling, or oil/ghee separation. "
+            "Return ONLY valid JSON with no markdown fences matching this schema:\n"
+            "{\n"
+            '  "status": "ready" | "almost" | "needs_work",\n'
+            '  "match_score": <integer 0-100>,\n'
+            '  "verdict": "<short 4-6 word headline>",\n'
+            '  "feedback": "<1-2 concrete sentences describing what you see vs the target visual checkpoint>",\n'
+            '  "next_action": "<one clear immediate cooking action>"\n'
+            "}"
+        )
+
+    contents.append(prompt)
+
+    response = client.models.generate_content(
+        model=GEMINI_MODEL_ID,
+        contents=contents,
+        config=types.GenerateContentConfig(
+            temperature=0.2,
+            max_output_tokens=400,
+            response_mime_type="application/json",
+        ),
+    )
+
+    raw_text = (response.text or "").strip()
+    parsed = _extract_json_object(raw_text)
+
+    raw_status = str(parsed.get("status", "almost")).strip().lower()
+    if raw_status not in {"ready", "almost", "needs_work"}:
+        raw_status = "almost"
+
+    try:
+        score = int(round(float(parsed.get("match_score", 50))))
+    except (TypeError, ValueError):
+        score = 50
+    score = max(0, min(100, score))
+
+    return {
+        "status": raw_status,
+        "match_score": score,
+        "verdict": str(parsed.get("verdict", "Keep watching the pan")).strip(),
+        "feedback": str(parsed.get("feedback", "")).strip(),
+        "next_action": str(parsed.get("next_action", "")).strip(),
+    }

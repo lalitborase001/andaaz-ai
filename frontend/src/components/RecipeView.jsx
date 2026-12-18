@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  Camera,
   Check,
   Eye,
   Maximize2,
@@ -9,10 +10,12 @@ import {
   X,
 } from "lucide-react";
 import { resolveFrameSrc } from "../constants";
+import CheckPanModal from "./CheckPanModal";
 
 export default function RecipeView({ recipe, isSample }) {
   const [checkedIngredients, setCheckedIngredients] = useState({});
   const [lightboxStep, setLightboxStep] = useState(null);
+  const [checkPanStep, setCheckPanStep] = useState(null);
 
   useEffect(() => {
     setCheckedIngredients({});
@@ -204,6 +207,17 @@ export default function RecipeView({ recipe, isSample }) {
                         </span>
                       </button>
                     )}
+
+                    <div className="no-print flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setCheckPanStep({ ...step, step_number: stepNum })}
+                        className="inline-flex items-center gap-2 rounded-xl border border-[#D95D39]/35 bg-[#FFF7F3] px-4 py-2 text-xs font-semibold text-[#C84B31] shadow-sm transition hover:border-[#D95D39] hover:bg-[#D95D39] hover:text-white"
+                      >
+                        <Camera className="h-4 w-4" />
+                        Check My Pan
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -268,6 +282,14 @@ export default function RecipeView({ recipe, isSample }) {
             )}
           </div>
         </div>
+      )}
+
+      {/* Check My Pan Modal */}
+      {checkPanStep && (
+        <CheckPanModal
+          step={checkPanStep}
+          onClose={() => setCheckPanStep(null)}
+        />
       )}
     </article>
   );
