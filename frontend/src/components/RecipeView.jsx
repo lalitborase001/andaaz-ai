@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { resolveFrameSrc } from "../constants";
+import AgentTracePanel from "./AgentTracePanel";
 import CheckPanModal from "./CheckPanModal";
 
 export default function RecipeView({ recipe, isSample }) {
@@ -79,6 +80,9 @@ export default function RecipeView({ recipe, isSample }) {
           </button>
         </div>
       </header>
+
+      {/* Strands Agent Execution Trace */}
+      <AgentTracePanel trace={recipe.agent_trace} />
 
       {/* Two-Column Layout */}
       <div className="mt-8 grid grid-cols-1 gap-8 lg:grid-cols-12">

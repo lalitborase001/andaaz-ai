@@ -105,6 +105,72 @@ export const SAMPLE_GAJAR_HALWA_RECIPE = {
       ),
     },
   ],
+  agent_trace: [
+    {
+      step_name: "Initializing Strands Agent",
+      status: "info",
+      timestamp: "+0.0s",
+      details: "Initialized Strands Agent (gemini-3.5-flash-lite) with 3 multimodal kitchen tools",
+      payload: {
+        model_id: "gemini-3.5-flash-lite",
+        video_file: "dadi_gajar_halwa.mp4",
+        tools: ["transcribe_cooking_video", "extract_keyframe", "analyze_cooking_frame"],
+      },
+    },
+    {
+      step_name: "Reasoning: Planning Media Pipeline",
+      status: "info",
+      timestamp: "+0.6s",
+      details: "Model scheduled autonomous tool call(s): transcribe_cooking_video",
+      payload: { stop_reason: "tool_use", planned_tools: ["transcribe_cooking_video"] },
+    },
+    {
+      step_name: "Tool Call: transcribe_cooking_video",
+      status: "success",
+      timestamp: "+3.1s",
+      details: "Total Video Duration: 01:34 (94.0s) — extracted 14 timestamped segment(s) (2.48s)",
+      payload: {
+        input: { local_video_path: "dadi_gajar_halwa.mp4" },
+        output_preview: "[00:14 / 14.2s] thoda sa ghee daal ke ache se bhoon lo...",
+        duration_sec: 2.48,
+      },
+    },
+    {
+      step_name: "Reasoning: Analyzing Vague Cues",
+      status: "info",
+      timestamp: "+4.0s",
+      details: "Identified 4 vague Hinglish cues after 10s intro ('thoda sa ghee', 'itna doodh', 'paani sukhne tak', 'ghee chhodne lage')",
+      payload: {
+        stop_reason: "tool_use",
+        planned_tools: ["extract_keyframe"],
+      },
+    },
+    {
+      step_name: "Tool Call: extract_keyframe",
+      status: "success",
+      timestamp: "+4.6s",
+      details: "Extracted keyframe at 14.2s -> /static/frames/frame_14200ms_sample1.jpg (0.55s)",
+      payload: { input: { timestamp_sec: 14.2 }, duration_sec: 0.55 },
+    },
+    {
+      step_name: "Tool Call: analyze_cooking_frame",
+      status: "success",
+      timestamp: "+6.2s",
+      details: "Generated visual checkpoint for 'thoda sa ghee daal ke ache se bhoon lo' (1.58s)",
+      payload: {
+        input: { spoken_phrase: "thoda sa ghee daal ke ache se bhoon lo" },
+        output_preview: "About 2 tablespoons of melted ghee coats the bottom of the kadhai...",
+        duration_sec: 1.58,
+      },
+    },
+    {
+      step_name: "Assembling Recipe",
+      status: "success",
+      timestamp: "+11.4s",
+      details: "Assembled 'Dadi's Slow-Simmered Gajar ka Halwa' with 8 ingredients and 4 visual checkpoints",
+      payload: { ingredients_count: 8, steps_count: 4 },
+    },
+  ],
 };
 
 export function resolveFrameSrc(frameUrl) {
