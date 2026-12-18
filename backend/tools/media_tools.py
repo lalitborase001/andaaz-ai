@@ -12,15 +12,7 @@ BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRAMES_DIR = os.path.join(BACKEND_DIR, "static", "frames")
 GEMINI_MODEL_ID = "gemini-3.5-flash-lite"
 
-_whisper_model: WhisperModel | None = None
-
-
-def _get_whisper_model() -> WhisperModel:
-    """Lazy-load and cache the local faster-whisper model."""
-    global _whisper_model
-    if _whisper_model is None:
-        _whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
-    return _whisper_model
+_whisper_model = WhisperModel("tiny", device="cpu", compute_type="int8")
 
 
 def _format_mm_ss(seconds: float) -> str:
@@ -117,8 +109,7 @@ def transcribe_cooking_video(local_video_path: str) -> str:
             print(header)
             return f"{header}\n[00:00 / 0.0s] (No spoken audio detected)"
 
-        model = _get_whisper_model()
-        segments_iter, info = model.transcribe(temp_mp3_path, beam_size=5)
+        segments_iter, info = _whisper_model.transcribe(temp_mp3_path, vad_filter=True)
         segments = list(segments_iter)
 
         if duration_sec is None:
